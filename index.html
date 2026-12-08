@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1d4e89">
+<title>Saisie km</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root { --bleu:#1d4e89; --bleu-clair:#e8eff8; --gris:#6b7280; --rouge:#b42318; --orange:#9a5b00; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:#f6f7f8; color:#1f2937; }
+  header { background:var(--bleu); color:#fff; padding:16px 18px; padding-top:calc(16px + env(safe-area-inset-top)); display:flex; align-items:center; justify-content:space-between; }
+  header h1 { font-size:1.15rem; margin:0; font-weight:600; }
+  header button { background:none; border:1px solid rgba(255,255,255,.5); color:#fff; border-radius:8px; padding:6px 10px; font-size:.85rem; }
+  main { max-width:520px; margin:0 auto; padding:18px; }
+  .carte { background:#fff; border-radius:14px; padding:18px; box-shadow:0 1px 3px rgba(0,0,0,.08); margin-bottom:16px; }
+  label { display:block; font-weight:600; margin-bottom:8px; }
+  input { width:100%; font-size:1.15rem; padding:12px; border:1px solid #d1d5db; border-radius:10px; font-family:inherit; background:#fff; }
+  input.km { font-size:1.6rem; font-weight:700; text-align:center; letter-spacing:.03em; }
+  .champ { margin-bottom:20px; }
+  .principal { width:100%; padding:15px; font-size:1.1rem; font-weight:600; border:none; border-radius:12px; background:var(--bleu); color:#fff; }
+  .principal:disabled { opacity:.5; }
+  .secondaire { background:none; border:none; color:var(--bleu); font-weight:600; padding:8px 0; font-size:.95rem; }
+  .info { color:var(--gris); font-size:.9rem; margin-top:6px; min-height:1.2em; }
+  .info.alerte { color:var(--orange); font-weight:600; }
+  .quand { font-size:1.1rem; font-weight:600; padding:12px; background:var(--bleu-clair); border-radius:10px; text-align:center; }
+  .message { padding:12px; border-radius:10px; margin-top:14px; display:none; }
+  .message.ok { display:block; background:var(--bleu-clair); color:var(--bleu); }
+  .message.err { display:block; background:#fdecea; color:var(--rouge); }
+  .fichier { font-size:.85rem; color:var(--gris); word-break:break-word; }
+  ul.liste { list-style:none; margin:10px 0 0; padding:0; }
+  ul.liste li { padding:12px 6px; border-bottom:1px solid #eee; display:flex; gap:10px; align-items:center; cursor:pointer; }
+  ul.liste li small { color:var(--gris); display:block; }
+  .chemin { font-size:.85rem; color:var(--gris); margin:8px 0; }
+  .cache { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Saisie km</h1>
+  <button id="btnDeco" class="cache">Déconnexion</button>
+</header>
+<main>
+
+  <section id="ecranConnexion" class="carte cache">
+    <p>Connecte-toi avec ton compte Microsoft ADMR pour accéder au fichier de kilométrage.</p>
+    <button id="btnConnexion" class="principal">Se connecter</button>
+  </section>
+
+  <section id="ecranFichier" class="carte cache">
+    <label for="recherche">Choisis le fichier de kilométrage</label>
+    <input type="search" id="recherche" value="saisie_km" placeholder="Nom du fichier">
+    <div style="display:flex;gap:16px;flex-wrap:wrap">
+      <button class="secondaire" id="btnRechercher">Rechercher</button>
+      <button class="secondaire" id="btnPartages">Partagés avec moi</button>
+      <button class="secondaire" id="btnParcourir">Mon OneDrive</button>
+    </div>
+    <div class="chemin" id="chemin"></div>
+    <ul class="liste" id="listeFichiers"></ul>
+    <div class="info" id="infoFichier"></div>
+  </section>
+
+  <section id="ecranSaisie" class="cache">
+    <div class="carte">
+      <div class="champ">
+        <label for="voiture">Numéro de la voiture</label>
+        <input id="voiture" list="listeVoitures" autocomplete="off" placeholder="ex. 12">
+        <datalist id="listeVoitures"></datalist>
+        <div class="info" id="infoVoiture"></div>
+      </div>
+      <div class="champ">
+        <label>Date et heure de la saisie</label>
+        <div class="quand" id="quand"></div>
+      </div>
+      <div class="champ">
+        <label for="km">Kilomètres compteur</label>
+        <input id="km" class="km" type="number" inputmode="numeric" pattern="[0-9]*" min="0" step="1" placeholder="0">
+        <div class="info" id="infoKm"></div>
+      </div>
+      <button class="principal" id="btnEnregistrer">Enregistrer</button>
+      <div class="message" id="message"></div>
+    </div>
+    <div class="fichier">Fichier : <span id="nomFichier"></span> — <button class="secondaire" id="btnChanger">changer</button></div>
+  </section>
+
+</main>
+
+<script src="msal-browser.min.js"></script>
+<script>
+/* ====== CONFIGURATION ====== */
+const CONFIG = {
+  clientId: "64b484dd-6a42-4ab5-8977-7b68625ba6a0",
+  tenantId: "df3d8efb-a74f-4133-b453-e1c74398db96"
+};
+/* =========================== */
+
+// Files.ReadWrite.All : nécessaire pour écrire dans un fichier partagé par un collègue
+const SCOPES = ["Files.ReadWrite.All", "User.Read"];
+const GRAPH = "https://graph.microsoft.com/v1.0";
+const $ = id => document.getElementById(id);
+
+const msalApp = new msal.PublicClientApplication({
+  auth: {
+    clientId: CONFIG.clientId,
+    authority: "https://login.microsoftonline.com/" + CONFIG.tenantId,
+    redirectUri: location.origin + location.pathname
+  },
+  cache: { cacheLocation: "localStorage" }
+});
+
+let compte = null;
+let fichier = JSON.parse(localStorage.getItem("fichierKm") || "null"); // {driveId, id, name}
+let feuille = null;
+let historique = [];   // [{voiture, km}]
+
+function afficher(ecran) {
+  for (const e of ["ecranConnexion","ecranFichier","ecranSaisie"]) $(e).classList.toggle("cache", e !== ecran);
+  $("btnDeco").classList.toggle("cache", !compte);
+}
+function message(txt, type) { const m = $("message"); m.textContent = txt; m.className = "message " + (type || ""); }
+
+async function jeton() {
+  try {
+    return (await msalApp.acquireTokenSilent({ scopes: SCOPES, account: compte })).accessToken;
+  } catch (e) {
+    await msalApp.acquireTokenRedirect({ scopes: SCOPES, account: compte });
+  }
+}
+
+async function graph(chemin, options = {}) {
+  const r = await fetch(GRAPH + chemin, {
+    ...options,
+    headers: { Authorization: "Bearer " + await jeton(), "Content-Type": "application/json", ...(options.headers || {}) }
+  });
+  if (!r.ok) {
+    let detail = "";
+    try { detail = (await r.json()).error.message; } catch {}
+    throw new Error(r.status + (detail ? " – " + detail : ""));
+  }
+  return r.status === 204 ? null : r.json();
+}
+
+/* ---------- Choix du fichier ---------- */
+function listerFichiers(items, dossierCourant) {
+  const ul = $("listeFichiers"); ul.innerHTML = "";
+  for (let it of items) {
+    if (it.remoteItem) it = { ...it.remoteItem, name: it.name || it.remoteItem.name };
+    const estDossier = !!it.folder;
+    const estExcel = /\.xlsx$/i.test(it.name);
+    if (!estDossier && !estExcel) continue;
+    const li = document.createElement("li");
+    const p = it.parentReference || {};
+    const detail = !dossierCourant ? (p.path ? p.path.replace(/^.*root:?/, "") : (it.shared && it.shared.owner && it.shared.owner.user ? "Partagé par " + it.shared.owner.user.displayName : "")) : "";
+    li.innerHTML = `<span>${estDossier ? "📁" : "📗"}</span><span></span>`;
+    li.lastChild.textContent = it.name;
+    if (detail) { const s = document.createElement("small"); s.textContent = detail; li.lastChild.appendChild(s); }
+    li.onclick = () => estDossier
+      ? parcourir(p.driveId, it.id, (dossierCourant || "") + "/" + it.name)
+      : choisirFichier({ driveId: p.driveId, id: it.id, name: it.name });
+    ul.appendChild(li);
+  }
+  if (!ul.children.length) ul.innerHTML = "<li>Aucun fichier Excel trouvé.</li>";
+}
+
+async function charger(url, libelle, dossier) {
+  $("infoFichier").textContent = "Chargement…";
+  try {
+    const res = await graph(url);
+    listerFichiers(res.value, dossier);
+    $("infoFichier").textContent = "";
+  } catch (e) { $("infoFichier").textContent = "Erreur : " + e.message; }
+}
+
+function rechercher() {
+  $("chemin").textContent = "";
+  const q = encodeURIComponent($("recherche").value.replace(/'/g, "''"));
+  // /me/drive/search inclut les fichiers partagés avec moi
+  charger(`/me/drive/search(q='${q}')?$top=50`);
+}
+
+function partages() {
+  $("chemin").textContent = "Partagés avec moi";
+  charger("/me/drive/sharedWithMe?$top=100");
+}
+
+function parcourir(driveId, idDossier, libelle) {
+  $("chemin").innerHTML = "";
+  const racine = document.createElement("button");
+  racine.className = "secondaire"; racine.textContent = "OneDrive";
+  racine.onclick = () => parcourir(null, null, "");
+  $("chemin").append(racine, document.createTextNode(libelle || ""));
+  const url = idDossier ? `/drives/${driveId}/items/${idDossier}/children` : "/me/drive/root/children";
+  charger(url + "?$top=200", libelle, libelle || "/");
+}
+
+function choisirFichier(f) {
+  fichier = f;
+  localStorage.setItem("fichierKm", JSON.stringify(fichier));
+  feuille = null;
+  ouvrirSaisie();
+}
+
+/* ---------- Saisie ---------- */
+const base = () => `/drives/${fichier.driveId}/items/${fichier.id}/workbook`;
+const enc = n => encodeURIComponent(n.replace(/'/g, "''"));
+const deux = n => String(n).padStart(2, "0");
+
+function maintenant() {
+  const d = new Date();
+  return { d, texte: d.toLocaleDateString("fr-FR", { weekday: "short" }) + " " + deux(d.getDate()) + "/" + deux(d.getMonth() + 1) + "/" + d.getFullYear() + " à " + deux(d.getHours()) + ":" + deux(d.getMinutes()) };
+}
+// Date locale -> numéro de série Excel (jours depuis le 30/12/1899, heure en fraction)
+const serialExcel = d => (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()) - Date.UTC(1899, 11, 30)) / 86400000;
+
+async function lireFeuille() {
+  if (!feuille) feuille = (await graph(base() + "/worksheets?$select=name")).value[0].name;
+  const r = await graph(`${base()}/worksheets('${enc(feuille)}')/usedRange(valuesOnly=true)?$select=address,values`);
+  const fin = Number((r.address.match(/(\d+)$/) || [0, 1])[1]);
+  historique = r.values.slice(1)
+    .filter(l => l[0] !== "" && l[0] !== null)
+    .map(l => ({ voiture: String(l[0]).trim(), km: Number(l[2]) }));
+  return fin; // dernière ligne utilisée
+}
+
+function majListeVoitures() {
+  const voitures = [...new Set(historique.map(h => h.voiture))].sort((a, b) => a.localeCompare(b, "fr", { numeric: true }));
+  $("listeVoitures").innerHTML = "";
+  for (const v of voitures) { const o = document.createElement("option"); o.value = v; $("listeVoitures").appendChild(o); }
+}
+
+function dernierKm(voiture) {
+  const v = voiture.trim().toLowerCase();
+  const h = historique.filter(x => x.voiture.toLowerCase() === v && !isNaN(x.km));
+  return h.length ? h[h.length - 1].km : null;
+}
+
+function verifier() {
+  const voiture = $("voiture").value.trim();
+  const km = $("km").value === "" ? null : Number($("km").value);
+  const precedent = voiture ? dernierKm(voiture) : null;
+  $("infoVoiture").textContent = precedent !== null ? `Dernier relevé : ${precedent.toLocaleString("fr-FR")} km` : (voiture ? "Première saisie pour cette voiture" : "");
+  const i = $("infoKm"); i.className = "info"; i.textContent = "";
+  if (km !== null && precedent !== null) {
+    if (km < precedent) { i.className = "info alerte"; i.textContent = `⚠ Inférieur au dernier relevé (${precedent.toLocaleString("fr-FR")} km)`; }
+    else i.textContent = `+${(km - precedent).toLocaleString("fr-FR")} km depuis le dernier relevé`;
+  }
+}
+
+async function enregistrer() {
+  const voiture = $("voiture").value.trim();
+  const km = $("km").value === "" ? NaN : Number($("km").value);
+  if (!voiture) { message("Indique le numéro de la voiture.", "err"); return; }
+  if (!Number.isInteger(km) || km < 0) { message("Indique un kilométrage valide (nombre entier).", "err"); return; }
+  const precedent = dernierKm(voiture);
+  if (precedent !== null && km < precedent && !confirm(`Le kilométrage saisi (${km.toLocaleString("fr-FR")}) est inférieur au dernier relevé (${precedent.toLocaleString("fr-FR")}). Enregistrer quand même ?`)) return;
+
+  $("btnEnregistrer").disabled = true; message("Enregistrement…");
+  try {
+    const derniere = await lireFeuille();              // relit juste avant d'écrire
+    const ligne = Math.max(derniere + 1, 2);
+    const { d } = maintenant();
+    const valeurVoiture = /^\d+$/.test(voiture) ? Number(voiture) : voiture;
+    await graph(`${base()}/worksheets('${enc(feuille)}')/range(address='A${ligne}:C${ligne}')`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        values: [[valeurVoiture, serialExcel(d), km]],
+        numberFormat: [["General", "dd/mm/yyyy hh:mm", "0"]]
+      })
+    });
+    localStorage.setItem("derniereVoiture", voiture);
+    historique.push({ voiture, km });
+    majListeVoitures();
+    message(`✔ Voiture ${voiture} : ${km.toLocaleString("fr-FR")} km enregistrés (ligne ${ligne}).`, "ok");
+    $("km").value = ""; verifier();
+  } catch (e) {
+    if (/^(409|423)/.test(e.message) || /editing this workbook|locked/i.test(e.message)) {
+      const qui = (e.message.match(/–\s*(.+?) is editing/) || [])[1];
+      message("Le fichier est ouvert dans Excel" + (qui ? " par " + qui : "") +
+        " sur un ordinateur. Il faut le fermer, puis réessayer dans quelques minutes.", "err");
+    } else if (/^403/.test(e.message)) {
+      message("Tu n'as pas le droit de modifier ce fichier. Demande à Louis de te le partager en modification.", "err");
+    } else {
+      message("Échec : " + e.message, "err");
+    }
+  } finally { $("btnEnregistrer").disabled = false; }
+}
+
+async function ouvrirSaisie() {
+  $("nomFichier").textContent = fichier.name;
+  $("voiture").value = localStorage.getItem("derniereVoiture") || "";
+  $("km").value = "";
+  message("");
+  afficher("ecranSaisie");
+  try { await lireFeuille(); majListeVoitures(); verifier(); }
+  catch (e) { message("Impossible de lire le fichier : " + e.message, "err"); }
+}
+
+/* ---------- Démarrage ---------- */
+$("btnConnexion").onclick = () => msalApp.loginRedirect({ scopes: SCOPES });
+$("btnDeco").onclick = () => { localStorage.removeItem("fichierKm"); msalApp.logoutRedirect({ account: compte }); };
+$("btnRechercher").onclick = rechercher;
+$("btnPartages").onclick = partages;
+$("recherche").onkeydown = e => { if (e.key === "Enter") rechercher(); };
+$("btnParcourir").onclick = () => parcourir(null, null, "");
+$("btnChanger").onclick = () => { afficher("ecranFichier"); rechercher(); };
+$("voiture").oninput = verifier;
+$("km").oninput = verifier;
+$("btnEnregistrer").onclick = enregistrer;
+
+const horloge = () => { $("quand").textContent = maintenant().texte; };
+horloge(); setInterval(horloge, 15000);
+
+(async () => {
+  await msalApp.initialize();
+  const res = await msalApp.handleRedirectPromise().catch(e => { alert("Connexion : " + e.message); return null; });
+  compte = (res && res.account) || msalApp.getAllAccounts()[0] || null;
+  if (!compte) return afficher("ecranConnexion");
+  msalApp.setActiveAccount(compte);
+  if (fichier) ouvrirSaisie(); else { afficher("ecranFichier"); rechercher(); }
+})();
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>
