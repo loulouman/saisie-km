@@ -35,6 +35,8 @@
   ul.liste li { padding:12px 6px; border-bottom:1px solid #eee; display:flex; gap:10px; align-items:center; cursor:pointer; }
   ul.liste li small { color:var(--gris); display:block; }
   .chemin { font-size:.85rem; color:var(--gris); margin:8px 0; }
+  .benef { margin-top:8px; padding:10px 12px; background:var(--bleu-clair); border-radius:10px; font-weight:600; line-height:1.6; }
+  .benef.inconnu { background:#fff4e5; color:var(--orange); font-weight:500; font-size:.9rem; }
   .cache { display:none !important; }
 </style>
 </head>
@@ -69,6 +71,7 @@
         <label for="voiture">Numéro de la voiture</label>
         <input id="voiture" list="listeVoitures" autocomplete="off" placeholder="ex. 12">
         <datalist id="listeVoitures"></datalist>
+        <div class="benef cache" id="beneficiaire"></div>
         <div class="info" id="infoVoiture"></div>
       </div>
       <div class="champ">
@@ -215,18 +218,57 @@ function maintenant() {
 // Date locale -> numéro de série Excel (jours depuis le 30/12/1899, heure en fraction)
 const serialExcel = d => (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()) - Date.UTC(1899, 11, 30)) / 86400000;
 
+const norm = s => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+const lettre = i => String.fromCharCode(65 + i);   // 0 -> A
+let feuilleVehicules = null;  // nom de la 2e feuille
+let vehicules = {};           // numéro -> {nom, asso}
+let colNom = 3, colAsso = 4;  // colonnes D et E par défaut sur la feuille 1
+let entetesAEcrire = false;
+
 async function lireFeuille() {
-  if (!feuille) feuille = (await graph(base() + "/worksheets?$select=name")).value[0].name;
+  if (!feuille) {
+    const noms = (await graph(base() + "/worksheets?$select=name")).value.map(w => w.name);
+    feuille = noms[0];
+    feuilleVehicules = noms[1] || null;
+  }
   const r = await graph(`${base()}/worksheets('${enc(feuille)}')/usedRange(valuesOnly=true)?$select=address,values`);
   const fin = Number((r.address.match(/(\d+)$/) || [0, 1])[1]);
+  // Colonnes « nom du bénéficiaire » et « association » sur la feuille 1 (repérées par leur titre)
+  const entetes = (r.values[0] || []).map(norm);
+  const iNom = entetes.findIndex(h => /benef|nom/.test(h));
+  const iAsso = entetes.findIndex(h => /asso/.test(h));
+  colNom = iNom > 2 ? iNom : 3;
+  colAsso = iAsso > 2 ? iAsso : 4;
+  entetesAEcrire = iNom < 0 && iAsso < 0;
   historique = r.values.slice(1)
     .filter(l => l[0] !== "" && l[0] !== null)
     .map(l => ({ voiture: String(l[0]).trim(), km: Number(l[2]) }));
   return fin; // dernière ligne utilisée
 }
 
+async function lireVehicules() {
+  vehicules = {};
+  if (!feuilleVehicules) return;
+  const r = await graph(`${base()}/worksheets('${enc(feuilleVehicules)}')/usedRange(valuesOnly=true)?$select=values`);
+  const lignes = r.values || [];
+  if (!lignes.length) return;
+  const h = lignes[0].map(norm);
+  let iNum = h.findIndex(x => /num|voiture|vehicule|immat/.test(x));
+  let iNom = h.findIndex(x => /benef|nom/.test(x) && !/num/.test(x));
+  let iAsso = h.findIndex(x => /asso/.test(x));
+  if (iNum < 0) iNum = 0;
+  if (iNom < 0) iNom = 1;
+  if (iAsso < 0) iAsso = 2;
+  for (const l of lignes.slice(1)) {
+    const num = String(l[iNum] ?? "").trim();
+    if (num) vehicules[num.toLowerCase()] = { num, nom: String(l[iNom] ?? "").trim(), asso: String(l[iAsso] ?? "").trim() };
+  }
+}
+
+const infoVehicule = voiture => vehicules[voiture.trim().toLowerCase()] || null;
+
 function majListeVoitures() {
-  const voitures = [...new Set(historique.map(h => h.voiture))].sort((a, b) => a.localeCompare(b, "fr", { numeric: true }));
+  const voitures = [...new Set([...Object.values(vehicules).map(v => v.num), ...historique.map(h => h.voiture)])].sort((a, b) => a.localeCompare(b, "fr", { numeric: true }));
   $("listeVoitures").innerHTML = "";
   for (const v of voitures) { const o = document.createElement("option"); o.value = v; $("listeVoitures").appendChild(o); }
 }
@@ -242,6 +284,18 @@ function verifier() {
   const km = $("km").value === "" ? null : Number($("km").value);
   const precedent = voiture ? dernierKm(voiture) : null;
   $("infoVoiture").textContent = precedent !== null ? `Dernier relevé : ${precedent.toLocaleString("fr-FR")} km` : (voiture ? "Première saisie pour cette voiture" : "");
+  const v = voiture ? infoVehicule(voiture) : null;
+  const b = $("beneficiaire");
+  b.classList.toggle("cache", !voiture);
+  b.classList.toggle("inconnu", !!voiture && !v);
+  b.innerHTML = "";
+  if (v) {
+    const l1 = document.createElement("div"); l1.textContent = "👤 " + (v.nom || "—");
+    const l2 = document.createElement("div"); l2.textContent = "🏠 " + (v.asso || "—");
+    b.append(l1, l2);
+  } else if (voiture) {
+    b.textContent = "Voiture absente de la feuille 2 : nom et association resteront vides.";
+  }
   const i = $("infoKm"); i.className = "info"; i.textContent = "";
   if (km !== null && precedent !== null) {
     if (km < precedent) { i.className = "info alerte"; i.textContent = `⚠ Inférieur au dernier relevé (${precedent.toLocaleString("fr-FR")} km)`; }
@@ -263,13 +317,30 @@ async function enregistrer() {
     const ligne = Math.max(derniere + 1, 2);
     const { d } = maintenant();
     const valeurVoiture = /^\d+$/.test(voiture) ? Number(voiture) : voiture;
-    await graph(`${base()}/worksheets('${enc(feuille)}')/range(address='A${ligne}:C${ligne}')`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        values: [[valeurVoiture, serialExcel(d), km]],
-        numberFormat: [["General", "dd/mm/yyyy hh:mm", "0"]]
-      })
-    });
+    const v = infoVehicule(voiture);
+    const derniereCol = Math.max(colNom, colAsso);
+    const valeurs = Array(derniereCol + 1).fill(null);
+    const formats = Array(derniereCol + 1).fill(null);
+    valeurs[0] = valeurVoiture; valeurs[1] = serialExcel(d); valeurs[2] = km;
+    formats[0] = "General"; formats[1] = "dd/mm/yyyy hh:mm"; formats[2] = "0";
+    valeurs[colNom] = v ? v.nom : ""; valeurs[colAsso] = v ? v.asso : "";
+    formats[colNom] = "@"; formats[colAsso] = "@";
+    // Les colonnes non concernées (s'il y en a entre C et D/E) ne sont pas touchées : on écrit en deux morceaux si besoin
+    const morceaux = [[0, 2]];
+    if (colNom === 3 && colAsso === 4) morceaux[0][1] = 4;
+    else { morceaux.push([colNom, colNom]); morceaux.push([colAsso, colAsso]); }
+    for (const [de, a] of morceaux) {
+      await graph(`${base()}/worksheets('${enc(feuille)}')/range(address='${lettre(de)}${ligne}:${lettre(a)}${ligne}')`, {
+        method: "PATCH",
+        body: JSON.stringify({ values: [valeurs.slice(de, a + 1)], numberFormat: [formats.slice(de, a + 1)] })
+      });
+    }
+    if (entetesAEcrire) {
+      await graph(`${base()}/worksheets('${enc(feuille)}')/range(address='D1:E1')`, {
+        method: "PATCH", body: JSON.stringify({ values: [["nom du bénéficiaire", "association"]] })
+      });
+      entetesAEcrire = false;
+    }
     localStorage.setItem("derniereVoiture", voiture);
     historique.push({ voiture, km });
     majListeVoitures();
@@ -294,7 +365,11 @@ async function ouvrirSaisie() {
   $("km").value = "";
   message("");
   afficher("ecranSaisie");
-  try { await lireFeuille(); majListeVoitures(); verifier(); }
+  try {
+    await lireFeuille();
+    try { await lireVehicules(); } catch (e) { vehicules = {}; }
+    majListeVoitures(); verifier();
+  }
   catch (e) { message("Impossible de lire le fichier : " + e.message, "err"); }
 }
 
